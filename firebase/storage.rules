@@ -1,0 +1,21 @@
+rules_version = '2';
+
+// Reglas de Firebase Storage para ManteniPro.
+// La acción "Upload/Save Media" de FlutterFlow guarda los archivos en
+//   users/{uid}/uploads/{archivo}
+// Pegar en Firebase Console > Storage > Reglas > Publicar.
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /users/{userId}/{allPaths=**} {
+      // Cualquier usuario autenticado puede ver las fotos
+      // (el encargado necesita ver la evidencia del solicitante).
+      allow read: if request.auth != null;
+      // Solo el dueño sube/borra; únicamente imágenes de hasta 10 MB.
+      allow write: if request.auth != null
+        && request.auth.uid == userId
+        && (request.resource == null
+            || (request.resource.size < 10 * 1024 * 1024
+                && request.resource.contentType.matches('image/.*')));
+    }
+  }
+}

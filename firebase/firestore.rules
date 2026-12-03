@@ -1,0 +1,95 @@
+rules_version = '2';
+
+// Reglas de seguridad de Firestore para ManteniPro.
+// Colecciones: usuarios, categorias, solicitudes.
+// Pegar en Firebase Console > Firestore Database > Reglas > Publicar.
+// (Si en FlutterFlow usas "Deploy" de reglas, se sobrescribirán estas.)
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function autenticado() {
+      return request.auth != null;
+    }
+
+    function miRef() {
+      return /databases/$(database)/documents/usuarios/$(request.auth.uid);
+    }
+
+    function esEncargado() {
+      return autenticado()
+        && exists(miRef())
+        && get(miRef()).data.get('rol', '') == 'encargado';
+    }
+
+    function soloCambia(campos) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(campos);
+    }
+
+    // ---------------- USUARIOS ----------------
+    // El documento lo crea FlutterFlow al registrarse (id = uid).
+    // El rol "encargado" solo se asigna manualmente desde la consola.
+    match /usuarios/{uid} {
+      allow read: if autenticado();
+      allow create: if autenticado()
+        && request.auth.uid == uid
+        && request.resource.data.get('rol', 'solicitante') == 'solicitante';
+      allow update: if autenticado()
+        && request.auth.uid == uid
+        && (
+          !('rol' in request.resource.data.diff(resource.data).affectedKeys())
+          || (resource.data.get('rol', null) == null
+              && request.resource.data.rol == 'solicitante')
+        );
+      allow delete: if false;
+    }
+
+    // ---------------- CATEGORIAS ----------------
+    // Se registran manualmente desde la consola.
+    match /categorias/{id} {
+      allow read: if autenticado();
+      allow write: if false;
+    }
+
+    // ---------------- SOLICITUDES ----------------
+    match /solicitudes/{id} {
+
+      function esDueno() {
+        return autenticado() && resource.data.solicitante_id == miRef();
+      }
+
+      // Solicitante: solo las propias. Encargado: todas.
+      allow read: if esEncargado() || esDueno();
+
+      // Crear: siempre a nombre propio y en estado Pendiente, sin encargado.
+      allow create: if autenticado()
+        && request.resource.data.solicitante_id == miRef()
+        && request.resource.data.estado == 'Pendiente'
+        && request.resource.data.get('encargado_id', null) == null
+        && request.resource.data.get('comentario', '') == '';
+
+      allow update: if
+        // Solicitante: editar contenido solo mientras esté Pendiente.
+        (esDueno()
+          && resource.data.estado == 'Pendiente'
+          && soloCambia(['titulo', 'descripcion', 'ubicacion', 'categoria_id',
+                         'categoria_nombre', 'imagen', 'fecha_actualizacion']))
+        // Encargado: Pendiente -> En proceso, asignándose a sí mismo.
+        || (esEncargado()
+          && resource.data.estado == 'Pendiente'
+          && request.resource.data.estado == 'En proceso'
+          && request.resource.data.encargado_id == miRef()
+          && soloCambia(['estado', 'encargado_id', 'encargado_nombre', 'fecha_inicio']))
+        // Encargado asignado: En proceso -> Finalizada con comentario.
+        || (esEncargado()
+          && resource.data.estado == 'En proceso'
+          && resource.data.encargado_id == miRef()
+          && request.resource.data.estado == 'Finalizada'
+          && request.resource.data.comentario is string
+          && request.resource.data.comentario.size() > 0
+          && soloCambia(['estado', 'comentario', 'fecha_finalizacion']));
+
+      // Eliminar: solo el dueño y solo si está Pendiente.
+      allow delete: if esDueno() && resource.data.estado == 'Pendiente';
+    }
+  }
+}
